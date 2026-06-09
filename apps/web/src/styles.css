@@ -1,0 +1,339 @@
+/* nolynch — "faded paper / detective case file" theme.
+   Ink on aged paper, hairline rules, typewriter labels, serif prose. The UI
+   leans on type and whitespace rather than boxes. */
+
+:root {
+  --paper: #efe6d2;
+  --paper-2: #e7dcc2;
+  --paper-3: #e0d4b6;
+  --ink: #2c2620;
+  --ink-soft: #6f6452;
+  --rule: #c9bb9b;
+  --rule-soft: #d9cdaf;
+  --accent: #97302a; /* oxblood stamp */
+  --town: #3a5d6c;
+  --mafia: #97302a;
+  --good: #5c6b38;
+  --gold: #927531;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+  --mono: "Courier New", "Courier", "Nimbus Mono", monospace;
+  --radius: 3px;
+}
+
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body {
+  background:
+    radial-gradient(120% 80% at 50% -10%, #f5edda 0%, var(--paper) 55%, var(--paper-2) 100%) fixed;
+  color: var(--ink);
+  font: 16px/1.6 var(--serif);
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.muted { color: var(--ink-soft); }
+.small { font-size: 13px; }
+.accent { color: var(--accent); }
+.center { display: grid; place-items: center; min-height: 60vh; color: var(--ink-soft); }
+.error {
+  color: var(--accent); font-style: italic; padding: 6px 0; margin: 6px 0;
+  border-left: 3px solid var(--accent); padding-left: 10px;
+}
+
+/* Buttons read like rubber stamps / form fields */
+button {
+  font-family: var(--mono); font-size: 12px; letter-spacing: 0.6px; text-transform: uppercase;
+  cursor: pointer; color: var(--ink); background: transparent;
+  border: 1px solid var(--rule); border-radius: var(--radius); padding: 8px 14px; transition: 0.12s;
+}
+button:hover:not(:disabled) { background: var(--paper-3); }
+button:disabled { opacity: 0.4; cursor: not-allowed; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--paper); font-weight: 700; }
+button.primary:hover:not(:disabled) { background: #7e2723; }
+button.ghost { background: transparent; }
+button.link {
+  border: none; background: none; padding: 2px 4px; text-transform: none; letter-spacing: 0;
+  font-family: var(--serif); font-size: 14px; color: var(--accent); text-decoration: underline;
+}
+
+input, select {
+  font: 15px var(--serif); color: var(--ink);
+  background: rgba(255, 252, 244, 0.5);
+  border: 1px solid var(--rule); border-radius: var(--radius); padding: 8px 11px; width: 100%;
+}
+input:focus, select:focus { outline: none; border-color: var(--ink-soft); background: #fffdf6; }
+label { display: block; margin: 12px 0; font: 12px var(--mono); text-transform: uppercase; letter-spacing: 0.6px; color: var(--ink-soft); }
+label input { margin-top: 5px; }
+
+/* Group as a "filed note": hairline border, no heavy fill */
+.card { border: 1px solid var(--rule); border-radius: var(--radius); padding: 18px; background: rgba(255, 252, 244, 0.28); }
+
+/* Top bar — a masthead */
+.app { max-width: 1080px; margin: 0 auto; padding: 0 18px 60px; }
+.topbar { display: flex; justify-content: space-between; align-items: baseline; padding: 18px 2px 14px; border-bottom: 2px solid var(--ink); margin-bottom: 22px; }
+.brand { font: 700 24px var(--mono); letter-spacing: 1px; color: var(--ink); text-transform: lowercase; }
+.brand span { color: var(--accent); }
+.topbar nav { display: flex; gap: 16px; align-items: baseline; }
+
+/* Auth — a sign-in slip */
+.auth-card { max-width: 380px; margin: 9vh auto; }
+.auth-card h1 { margin: 0 0 4px; font: 700 30px var(--mono); text-transform: lowercase; }
+.auth-card h1 span { color: var(--accent); }
+.auth-card p { font-style: italic; }
+.auth-card form { margin: 16px 0 8px; }
+.auth-card .primary { width: 100%; margin-top: 8px; }
+
+/* Lobby */
+.lobby { display: grid; gap: 22px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); align-items: start; }
+.lobby h2 { font: 12px var(--mono); text-transform: uppercase; letter-spacing: 1.5px; color: var(--ink-soft); border-bottom: 1px solid var(--rule); padding-bottom: 6px; margin: 0 0 12px; }
+.create form { display: flex; flex-direction: column; gap: 10px; }
+.game-list { list-style: none; padding: 0; margin: 0; }
+.game-list li { border-bottom: 1px dotted var(--rule); }
+.game-list a { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 9px 2px; color: var(--ink); }
+.game-list a:hover { text-decoration: none; color: var(--accent); }
+.g-name { font-weight: 600; flex: 1; min-width: 0; }
+.badge { font: 11px var(--mono); text-transform: uppercase; letter-spacing: 0.5px; color: var(--ink-soft); white-space: nowrap; }
+.badge.lobby { color: var(--good); }
+.badge.active { color: var(--town); }
+
+/* Game room — a fixed viewport onto a large pan/zoom world. No scrolling. */
+.room { position: fixed; inset: 0; overflow: hidden; background: var(--paper-3); }
+/* The world: a large fixed-size surface, translated + scaled. The paper texture
+   lives here so it moves and zooms with the canvas. No `will-change` — that would
+   cache a 1× raster and blur the text when zoomed in. */
+.desk {
+  position: absolute; top: 0; left: 0; cursor: grab;
+  background:
+    repeating-linear-gradient(45deg, rgba(120, 90, 40, 0.03) 0 1px, transparent 1px 8px),
+    repeating-linear-gradient(-45deg, rgba(120, 90, 40, 0.02) 0 1px, transparent 1px 11px),
+    var(--paper-3);
+}
+.desk.panning { cursor: grabbing; }
+
+/* The masthead lives at the centre of the world and pans/zooms with it; windows
+   (positive z-index) stack over it. */
+.desk-center {
+  position: absolute; transform: translate(-50%, -50%);
+  z-index: 0; width: 360px;
+  display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; cursor: default;
+}
+.center-brand { font: 700 30px var(--mono); letter-spacing: 1px; color: var(--ink); text-transform: lowercase; }
+.center-brand span { color: var(--accent); }
+.center-title { margin: 0; font: 600 30px var(--serif); color: var(--ink); }
+.center-status { display: flex; gap: 14px; align-items: baseline; }
+.center-status .phase-name { display: inline; }
+.center-links { display: flex; gap: 16px; margin-top: 4px; }
+.center-links a, .center-links button { font: 12px var(--mono); text-transform: uppercase; letter-spacing: 0.6px; color: var(--ink-soft); }
+.center-links a:hover, .center-links button:hover { color: var(--accent); }
+.desk-center .lobby-controls { align-items: center; text-align: center; }
+.desk-center .lobby-controls .row { justify-content: center; }
+
+.win {
+  position: absolute; display: flex; flex-direction: column; overflow: hidden;
+  background: linear-gradient(#f6efdd, #f1e8d2);
+  border: 1px solid var(--rule); border-radius: 3px;
+  box-shadow: 0 5px 16px rgba(48, 36, 14, 0.18);
+  transition: box-shadow 0.12s ease, transform 0.06s ease;
+}
+.win.dragging { box-shadow: 0 18px 42px rgba(40, 30, 10, 0.34); transform: rotate(-0.5deg) scale(1.006); }
+.win.resizing { box-shadow: 0 12px 30px rgba(40, 30, 10, 0.28); }
+
+.win-head {
+  display: flex; align-items: center; gap: 9px; padding: 6px 8px 6px 11px;
+  border-bottom: 1px solid var(--rule); cursor: grab; user-select: none; touch-action: none;
+  background: rgba(150, 110, 55, 0.09);
+}
+.win.dragging .win-head { cursor: grabbing; }
+.win-head h3 { flex: 1; margin: 0; font: 11px var(--mono); text-transform: uppercase; letter-spacing: 2px; color: var(--ink-soft); }
+.win-ctrls { display: flex; gap: 2px; }
+.win-ctrls button { border: none; background: none; padding: 0 7px; font: 13px var(--mono); line-height: 1.6; color: var(--ink-soft); border-radius: 2px; }
+.win-ctrls button:hover { background: var(--paper-3); color: var(--ink); }
+.win-ctrls .chev { display: inline-block; font-size: 13px; line-height: 1; transition: transform 0.12s ease; }
+.win.collapsed .win-ctrls .chev { transform: rotate(-90deg); }
+.win-body { flex: 1; min-height: 0; overflow: auto; padding: 14px; display: flex; flex-direction: column; }
+.win-resize { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 0 55%, var(--rule) 55% 63%, transparent 63% 73%, var(--rule) 73% 81%, transparent 81%); }
+
+/* Phase header — a dateline */
+.phase-header { display: flex; justify-content: space-between; align-items: baseline; padding-bottom: 10px; border-bottom: 2px solid var(--ink); }
+.phase-header h1 { margin: 2px 0 0; font: 600 26px var(--serif); }
+.back { font: 12px var(--mono); text-transform: uppercase; letter-spacing: 0.6px; }
+.phase-pill { text-align: right; }
+.phase-name { display: block; font: 700 13px var(--mono); text-transform: uppercase; letter-spacing: 2px; }
+.countdown { font: 13px var(--mono); color: var(--ink-soft); }
+
+.winner-banner { text-align: center; font: italic 600 22px var(--serif); padding: 14px 0; margin: 4px 0;
+  border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+.winner-banner.town { color: var(--town); }
+.winner-banner.mafia { color: var(--mafia); }
+
+/* Role — a dossier line */
+.role-panel { padding-bottom: 0; }
+.role-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.role-name { font: 600 19px var(--serif); }
+.align { font: 11px var(--mono); text-transform: uppercase; letter-spacing: 0.8px; color: var(--ink-soft); }
+.align.town { color: var(--town); }
+.align.mafia { color: var(--mafia); }
+.role-desc { margin: 6px 0 0; font-style: italic; color: var(--ink-soft); }
+
+.lobby-controls { padding: 0; border: none; background: none; }
+.lobby-controls p { font-style: italic; color: var(--ink-soft); margin: 0 0 8px; }
+.lobby-controls .row { display: flex; gap: 10px; margin-top: 6px; flex-wrap: wrap; }
+
+/* Bracketed typewriter annotations: [you] [villager] [dead] */
+.tag { font: 11px var(--mono); text-transform: lowercase; letter-spacing: 0; color: var(--ink-soft); margin-left: 5px; }
+.tag::before { content: "["; }
+.tag::after { content: "]"; }
+.mafia-tag { color: var(--mafia); }
+.you-tag { color: var(--town); }
+.role-tag { color: var(--ink-soft); font-style: italic; }
+
+/* The thread — a typed transcript, fills its window */
+.thread { display: flex; flex-direction: column; flex: 1; min-height: 0; height: 100%; }
+.thread-tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--rule); padding-bottom: 6px; margin-bottom: 12px; }
+.thread-tabs button { border: none; background: none; padding: 0 0 4px; color: var(--ink-soft); border-bottom: 2px solid transparent; border-radius: 0; }
+.thread-tabs button:hover { background: none; color: var(--ink); }
+.thread-tabs button.active { color: var(--ink); border-bottom-color: var(--accent); }
+.thread-feed { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; padding-right: 8px; }
+.center-empty { text-align: center; margin: auto; font-style: italic; }
+
+/* Every row is a faint card; only the right-side grip is draggable, so the
+   text stays selectable. */
+.feed-msg, .feed-event { display: flex; align-items: baseline; gap: 6px; background: rgba(120, 92, 40, 0.05); border-radius: 5px; padding: 5px 10px; }
+.feed-msg { line-height: 1.5; }
+.feed-msg .who { font-weight: 700; color: var(--ink); flex-shrink: 0; }
+.feed-msg .who::after { content: ":"; font-weight: 700; }
+.feed-msg .body { color: var(--ink); flex: 1; min-width: 0; }
+
+/* System events as italic stage directions, left-justified, faintly tinted by kind */
+.feed-event { font-style: italic; color: var(--ink-soft); text-align: left; }
+.feed-event .ev-line { flex: 1; }
+.feed-event.PlayerKilled, .feed-event.PlayerLynched { color: var(--mafia); background: rgba(151, 48, 42, 0.09); }
+.feed-event.InvestigationResult { color: var(--town); background: rgba(58, 93, 108, 0.10); }
+.feed-event.GameEnded { color: var(--good); font-weight: 700; font-style: normal; background: rgba(92, 107, 56, 0.13); }
+
+/* Vote events render as a labelled arrow with a real arrowhead */
+.feed-event.vote { align-items: center; font-style: normal; color: var(--gold); background: rgba(146, 117, 49, 0.11); }
+.feed-event.vote .v-who { color: var(--ink); font-weight: 600; }
+.v-arrow { display: inline-flex; align-items: center; gap: 4px; color: var(--gold); }
+.v-arrow::before { content: "──"; letter-spacing: -1px; }
+.v-arrow::after { content: "→"; font-size: 15px; line-height: 0; }
+.feed-event.vote.unvote .v-arrow::after { content: "⊘"; font-size: 13px; }
+.v-label { font: 9px var(--mono); text-transform: uppercase; letter-spacing: 1px; color: var(--gold); }
+
+.row-grip {
+  margin-left: auto; align-self: center; flex-shrink: 0; cursor: grab; user-select: none; touch-action: none;
+  color: var(--ink-soft); opacity: 0.25; font-size: 13px; line-height: 1; padding: 0 4px; transition: opacity 0.1s;
+}
+.feed-msg:hover .row-grip, .feed-event:hover .row-grip { opacity: 0.6; }
+.row-grip:hover { opacity: 1; color: var(--accent); }
+.row-grip:active { cursor: grabbing; }
+
+/* Floating preview that follows the cursor while pinning — the visible drag. */
+.drag-ghost {
+  position: fixed; z-index: 2000; pointer-events: none; min-width: 120px; max-width: 380px;
+  background: linear-gradient(#f8f2e0, #efe5cd); border: 1px solid var(--rule); border-radius: 6px;
+  box-shadow: 0 16px 36px rgba(40, 30, 10, 0.40); transform: rotate(-2.5deg); padding: 3px 8px; opacity: 0.97;
+}
+.drag-ghost .feed-msg, .drag-ghost .feed-event { background: none; }
+.drag-ghost .row-grip, .drag-ghost .row-x { display: none; }
+
+.feed-divider { display: flex; align-items: center; gap: 14px; margin: 10px 0 4px;
+  font: 700 12px var(--mono); text-transform: uppercase; letter-spacing: 3px; color: var(--ink); }
+.feed-divider::after { content: ""; flex: 1; height: 0; border-top: 1px solid var(--rule); }
+
+.composer { display: flex; gap: 10px; padding-top: 12px; margin-top: 10px; border-top: 1px solid var(--rule); }
+.composer input { border: none; border-bottom: 1px solid var(--rule); border-radius: 0; background: none; padding: 6px 2px; }
+.composer input:focus { border-bottom-color: var(--ink); background: none; }
+
+/* Suspect list — names, not buttons */
+.player-rail { padding: 0; border: none; background: none; }
+.rail-head { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid var(--rule); padding-bottom: 6px; margin-bottom: 8px; }
+.rail-head h3 { margin: 0; font: 12px var(--mono); text-transform: uppercase; letter-spacing: 1.5px; color: var(--ink-soft); }
+.seat-list { list-style: none; margin: 0; padding: 0; }
+.seat-row { width: 100%; display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+  text-align: left; padding: 6px 2px; border: none; border-radius: 0; background: none;
+  border-bottom: 1px dotted var(--rule-soft); text-transform: none; font: 15px var(--serif); letter-spacing: 0; }
+.seat-row:hover:not(:disabled) { background: none; color: var(--accent); }
+.seat-row.dead { color: var(--ink-soft); }
+.seat-row.dead .seat-name { text-decoration: line-through; }
+.seat-row.you .seat-name { font-weight: 700; }
+.seat-row.ally .seat-name { color: var(--mafia); }
+.seat-row.selected { color: var(--accent); }
+.seat-row.selected .seat-name { text-decoration: underline; }
+.seat-row.voted .seat-name::after { content: " ✓"; color: var(--gold); }
+.seat-name { font-weight: 500; }
+.vote-count { font: 12px var(--mono); color: var(--gold); }
+.vote-count::before { content: "· "; }
+.vote-count::after { content: " votes"; }
+.rail-action { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.rail-action .full { width: 100%; }
+.rail-action p { margin: 0; font-style: italic; }
+
+/* Profile — a case dossier */
+.profile { display: grid; gap: 20px; max-width: 620px; margin: 0 auto; }
+.profile h1 { font: 600 28px var(--serif); margin: 0; }
+.profile h2 { font: 12px var(--mono); text-transform: uppercase; letter-spacing: 1.5px; color: var(--ink-soft); border-bottom: 1px solid var(--rule); padding-bottom: 6px; }
+.stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 18px; margin-top: 14px; }
+.stat { padding: 10px 0; border-bottom: 1px dotted var(--rule); display: flex; justify-content: space-between; align-items: baseline; }
+.stat-value { font: 700 22px var(--serif); }
+.stat-label { font: 11px var(--mono); text-transform: uppercase; letter-spacing: 0.6px; color: var(--ink-soft); }
+.history { list-style: none; padding: 0; margin: 0; }
+.history li { display: flex; gap: 14px; align-items: baseline; padding: 8px 2px; border-bottom: 1px dotted var(--rule); }
+.history li a { flex: 1; }
+.history .align { font-style: italic; }
+.won { color: var(--good); font: 12px var(--mono); text-transform: uppercase; }
+.lost { color: var(--accent); font: 12px var(--mono); text-transform: uppercase; }
+
+/* Casebook — notes + a chronological list of pinned feed rows */
+.casebook { display: flex; flex-direction: column; gap: 12px; border-radius: 4px; transition: outline 0.1s; }
+.casebook.drop-over { outline: 2px dashed var(--accent); outline-offset: 6px; }
+.pad-notes {
+  width: 100%; min-height: 70px; resize: vertical; line-height: 1.5;
+  font: 14px var(--serif); color: var(--ink);
+  background: rgba(255, 252, 244, 0.5); border: 1px solid var(--rule); border-radius: var(--radius); padding: 10px;
+}
+.evidence-head { font: 11px var(--mono); text-transform: uppercase; letter-spacing: 1.5px; color: var(--ink-soft); border-bottom: 1px solid var(--rule); padding-bottom: 4px; margin-bottom: 8px; }
+.evidence { display: flex; flex-direction: column; gap: 6px; }
+/* Remove button reuses the trailing slot, like the thread's grip. */
+.row-x { margin-left: auto; align-self: center; flex-shrink: 0; border: none; background: none; color: var(--ink-soft); padding: 0 4px; font-size: 12px; opacity: 0; transition: opacity 0.1s; }
+.feed-msg:hover .row-x, .feed-event:hover .row-x { opacity: 0.6; }
+.row-x:hover { opacity: 1; color: var(--accent); background: none; }
+
+/* Right-click context menu — a small paper slip */
+.ctx-menu {
+  position: fixed; z-index: 1000; min-width: 168px; padding: 4px;
+  background: linear-gradient(#f6efdd, #f1e8d2); border: 1px solid var(--rule); border-radius: 4px;
+  box-shadow: 0 10px 28px rgba(40, 30, 10, 0.28);
+}
+.ctx-item {
+  display: block; width: 100%; text-align: left; border: none; background: none; border-radius: 3px;
+  padding: 7px 10px; font: 13px var(--serif); text-transform: none; letter-spacing: 0; color: var(--ink);
+}
+.ctx-item:hover { background: var(--accent); color: var(--paper); }
+.ctx-item.danger { color: var(--accent); }
+.ctx-item.danger:hover { background: var(--accent); color: var(--paper); }
+
+.win-close { color: var(--ink-soft); }
+.win-close:hover { color: var(--accent) !important; }
+
+/* On small screens, abandon free-floating and stack the windows. */
+@media (max-width: 860px) {
+  /* Abandon the pan/zoom canvas; stack everything vertically. */
+  .room { position: static; overflow: visible; padding: 16px; min-height: 100vh; }
+  .desk {
+    position: static !important; transform: none !important; cursor: default;
+    width: auto !important; height: auto !important; min-width: 0 !important; min-height: auto !important;
+  }
+  .desk-center {
+    position: static !important; transform: none !important; left: auto !important; top: auto !important;
+    width: auto !important; max-width: none; margin-bottom: 18px;
+  }
+  .win {
+    position: static !important; left: auto !important; top: auto !important;
+    width: auto !important; height: auto !important; transform: none !important;
+    margin-bottom: 14px; box-shadow: 0 2px 8px rgba(48, 36, 14, 0.12);
+  }
+  .win-head { cursor: default; }
+  .win-resize { display: none; }
+  .thread { height: 60vh; }
+}

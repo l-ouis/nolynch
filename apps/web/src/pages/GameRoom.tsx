@@ -1,0 +1,586 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import { Link, useParams } from "react-router-dom";
+import { useGame } from "../useGame";
+import { useAuth } from "../auth";
+import { useCountdown, useRoles } from "../hooks";
+import { useWorkspace, WORLD_W, WORLD_H, type FeedItemData } from "../workspace";
+import { FloatingWindow } from "../panels/FloatingWindow";
+import { Casebook } from "../panels/Casebook";
+import { FeedRow, renderableEvent } from "../panels/FeedRow";
+import { ContextMenu } from "../panels/ContextMenu";
+import type { ChatMessage, GameView, PlayerView } from "../types";
+
+const PANEL_TITLES: Record<string, string> = { thread: "Table", role: "Dossier", players: "Suspects" };
+
+/* --- bounded pan/zoom of the world ---------------------------------------- */
+
+interface View {
+  scale: number;
+  tx: number;
+  ty: number;
+}
+const MAX_SCALE = 1.6;
+const minScale = (vpW: number, vpH: number) => Math.max(vpW / WORLD_W, vpH / WORLD_H, 0.15);
+const clampScale = (s: number, vpW: number, vpH: number) =>
+  Math.min(MAX_SCALE, Math.max(minScale(vpW, vpH), s));
+
+/** Clamp translation so you can't pan beyond the world (scale assumed in range). */
+function clampView(v: View, vpW: number, vpH: number): View {
+  const scale = clampScale(v.scale, vpW, vpH);
+  const tx = Math.min(0, Math.max(vpW - WORLD_W * scale, v.tx));
+  const ty = Math.min(0, Math.max(vpH - WORLD_H * scale, v.ty));
+  return { scale, tx, ty };
+}
+function centeredView(vpW: number, vpH: number): View {
+  const scale = clampScale(1, vpW, vpH);
+  return clampView({ scale, tx: vpW / 2 - (WORLD_W / 2) * scale, ty: vpH / 2 - (WORLD_H / 2) * scale }, vpW, vpH);
+}
+/** Zoom toward a screen point so the world under the cursor stays put. Scale is
+ *  clamped *first*, then the translation is derived from the clamped scale — so
+ *  hitting the zoom cap doesn't jump the camera. */
+function zoomAt(v: View, cx: number, cy: number, deltaY: number, vpW: number, vpH: number): View {
+  const ns = clampScale(v.scale * Math.exp(-deltaY * 0.0015), vpW, vpH);
+  const wx = (cx - v.tx) / v.scale;
+  const wy = (cy - v.ty) / v.scale;
+  return clampView({ scale: ns, tx: cx - wx * ns, ty: cy - wy * ns }, vpW, vpH);
+}
+
+export function GameRoom() {
+  const { id = "" } = useParams();
+  const { user, logout } = useAuth();
+  const roles = useRoles();
+  const { view, meta, channels, events, chat, error, loading, actions } = useGame(id);
+  const countdown = useCountdown(meta?.phaseEndsAt ?? null);
+  const ws = useWorkspace(id);
+
+  const [selected, setSelected] = useState<string | null>(null);
+  useEffect(() => setSelected(null), [view?.phase, view?.day]);
+
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+
+  // Bounded pan/zoom of the world ("cam" to avoid clashing with the game view).
+  const [cam, setCam] = useState<View>(() => centeredView(window.innerWidth, window.innerHeight));
+  const [panning, setPanning] = useState(false);
+  const attachRoom = useCallback((node: HTMLDivElement | null) => {
+    if (!node || (node as unknown as { _wheel?: boolean })._wheel) return;
+    (node as unknown as { _wheel?: boolean })._wheel = true;
+    node.addEventListener(
+      "wheel",
+      (e: WheelEvent) => {
+        e.preventDefault();
+        setCam((v) => zoomAt(v, e.clientX, e.clientY, e.deltaY, window.innerWidth, window.innerHeight));
+      },
+      { passive: false },
+    );
+  }, []);
+
+  // Pointer-driven drag of a feed row → casebook, with a visible floating ghost.
+  const [drag, setDrag] = useState<{ item: FeedItemData; x: number; y: number; overCb: string | null } | null>(null);
+  const startRowDrag = (item: FeedItemData, e: ReactPointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const cbAt = (cx: number, cy: number) =>
+      (document.elementFromPoint(cx, cy)?.closest("[data-cbid]") as HTMLElement | null)?.dataset.cbid ?? null;
+    setDrag({ item, x: e.clientX, y: e.clientY, overCb: cbAt(e.clientX, e.clientY) });
+    const move = (ev: PointerEvent) =>
+      setDrag({ item, x: ev.clientX, y: ev.clientY, overCb: cbAt(ev.clientX, ev.clientY) });
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      const target = cbAt(ev.clientX, ev.clientY);
+      if (target) ws.addEvidence(target, item);
+      setDrag(null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  if (loading || !view || !meta) return <div className="center muted">{error ?? "loading game…"}</div>;
+
+  const you = view.you;
+  const nameOf = (seatId: string) =>
+    seatId === "nolynch" ? "No-lynch" : view.players.find((p) => p.id === seatId)?.name ?? "someone";
+
+  const phaseLabel =
+    view.phase === "lobby"
+      ? "Lobby"
+      : view.phase === "ended"
+        ? "Game over"
+        : `${view.phase === "day" ? "Day" : "Night"} ${view.day}`;
+
+  function onSeatClick(p: PlayerView) {
+    if (!you || !you.alive || !p.alive) return;
+    if (view!.phase === "night" && !you.nightActionId) return;
+    if (view!.phase !== "day" && view!.phase !== "night") return;
+    setSelected((s) => (s === p.id ? null : p.id));
+  }
+
+  const nodes: Record<string, ReactNode> = {
+    thread: (
+      <Thread
+        channels={channels}
+        chat={chat}
+        events={events}
+        nameOf={nameOf}
+        canPost={canPost(view)}
+        onSend={actions.sendChat}
+        onStartDrag={startRowDrag}
+      />
+    ),
+    role: <RolePanel view={view} roleDescription={you?.roleId ? roles[you.roleId]?.description : undefined} />,
+    players: (
+      <PlayerRail
+        view={view}
+        roles={roles}
+        selected={selected}
+        setSelected={setSelected}
+        onSeatClick={onSeatClick}
+        nameOf={nameOf}
+        actions={actions}
+      />
+    ),
+  };
+
+  const winIds = Object.keys(ws.windows);
+
+  function onContextMenu(e: React.MouseEvent) {
+    if ((e.target as HTMLElement).closest("input, textarea")) return; // keep native menu in fields
+    e.preventDefault();
+    setMenu({ x: e.clientX, y: e.clientY });
+  }
+
+  function spawnCasebook(at: { x: number; y: number }) {
+    // Screen → world coordinates so the casebook lands under the cursor.
+    const wx = (at.x - cam.tx) / cam.scale;
+    const wy = (at.y - cam.ty) / cam.scale;
+    ws.addCasebook(Math.max(0, wx - 20), Math.max(0, wy - 10));
+  }
+
+  function resetDesk() {
+    ws.reset();
+    setCam(centeredView(window.innerWidth, window.innerHeight));
+  }
+
+  function beginPan(e: ReactPointerEvent) {
+    if ((e.target as HTMLElement).closest(".win, .desk-center, .ctx-menu")) return;
+    e.preventDefault();
+    // We preventDefault (to avoid text selection while panning), which also
+    // suppresses the browser's normal click-to-deselect — so clear it ourselves.
+    window.getSelection()?.removeAllRanges();
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const start = cam;
+    setPanning(true);
+    const move = (ev: PointerEvent) =>
+      setCam(clampView({ ...start, tx: start.tx + ev.clientX - sx, ty: start.ty + ev.clientY - sy }, window.innerWidth, window.innerHeight));
+    const up = () => {
+      setPanning(false);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+
+  return (
+    <div className="room" ref={attachRoom} onContextMenu={onContextMenu}>
+      <div
+        className={`desk ${panning ? "panning" : ""}`}
+        style={{
+          width: WORLD_W,
+          height: WORLD_H,
+          transform: `translate(${cam.tx}px, ${cam.ty}px) scale(${cam.scale})`,
+          transformOrigin: "0 0",
+        }}
+        onPointerDown={beginPan}
+      >
+        <div className="desk-center" style={{ left: WORLD_W / 2, top: WORLD_H / 2 }}>
+          <Link to="/" className="center-brand">
+            no<span>lynch</span>
+          </Link>
+          <h1 className="center-title">{meta.name}</h1>
+          <div className="center-status">
+            <span className="phase-name">{phaseLabel}</span>
+            {view.phase !== "lobby" && view.phase !== "ended" && <span className="countdown">{countdown}</span>}
+          </div>
+          {view.phase === "ended" && <WinnerBanner winner={view.winner} />}
+          {view.phase === "lobby" && <LobbyControls view={view} user={user?.username} actions={actions} />}
+          {error && <div className="error">{error}</div>}
+          <div className="center-links">
+            <Link to="/">← lobby</Link>
+            <button className="link" onClick={() => setMenu({ x: window.innerWidth / 2 - 40, y: window.innerHeight / 2 })}>
+              + casebook
+            </button>
+            <button className="link" onClick={resetDesk}>
+              reset desk
+            </button>
+            <button className="link" onClick={logout}>
+              log out
+            </button>
+          </div>
+        </div>
+
+        {winIds.map((wid) => {
+          const isCasebook = wid in ws.casebooks;
+          return (
+            <FloatingWindow
+              key={wid}
+              id={wid}
+              title={isCasebook ? "Casebook" : (PANEL_TITLES[wid] ?? wid)}
+              win={ws.windows[wid]!}
+              scale={cam.scale}
+              onFocus={ws.focus}
+              onChange={ws.update}
+              onToggle={ws.toggleCollapse}
+              onClose={isCasebook ? () => ws.removeCasebook(wid) : undefined}
+            >
+              {isCasebook ? (
+                <Casebook
+                  cbid={wid}
+                  data={ws.casebooks[wid]!}
+                  nameOf={nameOf}
+                  active={drag?.overCb === wid}
+                  onSetNotes={(n) => ws.setNotes(wid, n)}
+                  onRemoveEvidence={(eid) => ws.removeEvidence(wid, eid)}
+                />
+              ) : (
+                nodes[wid]
+              )}
+            </FloatingWindow>
+          );
+        })}
+      </div>
+
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          onClose={() => setMenu(null)}
+          items={[
+            { label: "New casebook", onClick: () => spawnCasebook(menu) },
+            { label: "Reset desk", onClick: resetDesk, danger: true },
+          ]}
+        />
+      )}
+
+      {drag && (
+        <div className="drag-ghost" style={{ left: drag.x + 12, top: drag.y + 6 }}>
+          <FeedRow item={drag.item} nameOf={nameOf} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function WinnerBanner({ winner }: { winner: GameView["winner"] }) {
+  const text = winner === "town" ? "The Town prevails" : winner === "mafia" ? "The Mafia wins" : "Game over";
+  return <div className={`winner-banner ${winner}`}>{text}</div>;
+}
+
+/* ---------------------------------------------------------------------------
+ * Thread — chat + game events merged into one chronological feed.
+ * ------------------------------------------------------------------------- */
+
+interface FeedItem {
+  key: string;
+  data: FeedItemData;
+}
+
+function Thread({
+  channels,
+  chat,
+  events,
+  nameOf,
+  canPost,
+  onSend,
+  onStartDrag,
+}: {
+  channels: string[];
+  chat: Record<string, ChatMessage[]>;
+  events: import("../types").GameEvent[];
+  nameOf: (id: string) => string;
+  canPost: (channel: string) => boolean;
+  onSend: (channel: string, body: string) => void;
+  onStartDrag: (item: FeedItemData, e: ReactPointerEvent) => void;
+}) {
+  const [active, setActive] = useState(channels[0] ?? "day");
+  const [draft, setDraft] = useState("");
+  const tab = channels.includes(active) ? active : (channels[0] ?? "day");
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  const items = useMemo<FeedItem[]>(() => {
+    const evItems: FeedItem[] = events
+      .filter(renderableEvent)
+      .map((e, i) => ({ key: `e${i}`, data: { kind: "event", at: e.at ? Date.parse(e.at) : i, event: e } }));
+    const msgs: FeedItem[] = (chat[tab] ?? []).map((m) => ({
+      key: `m${m.id}`,
+      data: { kind: "chat", at: Date.parse(m.createdAt), username: m.username, body: m.body },
+    }));
+    return [...evItems, ...msgs].sort((a, b) => a.data.at - b.data.at);
+  }, [events, chat, tab]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [items.length]);
+
+  const postable = canPost(tab);
+  function send() {
+    if (draft.trim()) {
+      onSend(tab, draft.trim());
+      setDraft("");
+    }
+  }
+
+  return (
+    <div className="thread">
+      {channels.length > 1 && (
+        <div className="thread-tabs">
+          {channels.map((c) => (
+            <button key={c} className={c === tab ? "active" : ""} onClick={() => setActive(c)}>
+              {c === "day" ? "Table" : c}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="thread-feed" ref={scrollRef}>
+        {items.length === 0 ? (
+          <p className="muted center-empty">The thread is quiet. Say something to get it going.</p>
+        ) : (
+          items.map((it) => {
+            const isDivider = it.data.kind === "event" && it.data.event.type === "PhaseChanged";
+            return (
+              <FeedRow
+                key={it.key}
+                item={it.data}
+                nameOf={nameOf}
+                trailing={isDivider ? undefined : <RowGrip item={it.data} onStartDrag={onStartDrag} />}
+              />
+            );
+          })
+        )}
+      </div>
+
+      <div className="composer">
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && send()}
+          placeholder={postable ? `Message the ${tab === "day" ? "table" : tab}…` : "You can't post here right now"}
+          disabled={!postable}
+        />
+        <button className="primary" onClick={send} disabled={!postable}>
+          Send
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** The only draggable bit of a row — keeps row text selectable. Pointer-driven
+ *  so the drag is visibly previewed by the room's floating ghost. */
+function RowGrip({ item, onStartDrag }: { item: FeedItemData; onStartDrag: (item: FeedItemData, e: ReactPointerEvent) => void }) {
+  return (
+    <span
+      className="row-grip"
+      onPointerDown={(e) => onStartDrag(item, e)}
+      title="drag to a casebook to pin"
+      aria-hidden
+    >
+      ⠿
+    </span>
+  );
+}
+
+/* ---------------------------------------------------------------------------
+ * Dossier (role) + Suspects (players + vote/night controls)
+ * ------------------------------------------------------------------------- */
+
+function RolePanel({ view, roleDescription }: { view: GameView; roleDescription?: string }) {
+  const you = view.you;
+  if (!you) return <p className="muted small">You're observing this game.</p>;
+  return (
+    <div className={`role-panel ${you.alignment ?? ""}`}>
+      <div className="role-head">
+        <span className="role-name">{you.roleName ?? "Spectator"}</span>
+        {you.alignment && <span className={`align ${you.alignment}`}>{you.alignment}</span>}
+        {!you.alive && <span className="tag dead-tag">eliminated</span>}
+      </div>
+      {roleDescription && <p className="role-desc">{roleDescription}</p>}
+    </div>
+  );
+}
+
+function PlayerRail({
+  view,
+  roles,
+  selected,
+  setSelected,
+  onSeatClick,
+  nameOf,
+  actions,
+}: {
+  view: GameView;
+  roles: Record<string, { name: string }>;
+  selected: string | null;
+  setSelected: (s: string | null) => void;
+  onSeatClick: (p: PlayerView) => void;
+  nameOf: (id: string) => string;
+  actions: ReturnType<typeof useGame>["actions"];
+}) {
+  const you = view.you;
+  const interactive = !!you?.alive && (view.phase === "day" || view.phase === "night");
+  const verb =
+    you?.nightActionId === "kill" ? "Kill" : you?.nightActionId === "protect" ? "Protect" : "Investigate";
+
+  function confirmVote() {
+    if (selected) {
+      void actions.vote(selected);
+      setSelected(null);
+    }
+  }
+  function confirmNight() {
+    if (selected && you?.nightActionId) {
+      void actions.submitNight(you.nightActionId, selected);
+      setSelected(null);
+    }
+  }
+
+  return (
+    <div className="player-rail">
+      <div className="rail-head">
+        <span className="muted small">{view.players.filter((p) => p.alive).length} alive</span>
+      </div>
+
+      <ul className="seat-list">
+        {view.players.map((p) => {
+          const voted = you?.myVote === p.id;
+          const count = view.voteCounts[p.id] ?? 0;
+          const roleName = p.roleId ? roles[p.roleId]?.name : null;
+          return (
+            <li key={p.id}>
+              <button
+                className={[
+                  "seat-row",
+                  p.alive ? "alive" : "dead",
+                  p.isYou ? "you" : "",
+                  p.isFellowMafia ? "ally" : "",
+                  selected === p.id ? "selected" : "",
+                  voted ? "voted" : "",
+                ].join(" ")}
+                onClick={() => onSeatClick(p)}
+                disabled={!interactive}
+              >
+                <span className="seat-name">
+                  {p.name}
+                  {p.isYou && <span className="tag you-tag">you</span>}
+                  {p.isFellowMafia && <span className="tag mafia-tag">mafia</span>}
+                  {roleName && <span className="tag role-tag">{roleName}</span>}
+                  {!p.alive && <span className="tag dead-tag">dead</span>}
+                </span>
+                {view.phase === "day" && count > 0 && <span className="vote-count">{count}</span>}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+
+      {you?.alive && view.phase === "day" && (
+        <div className="rail-action">
+          {you.myVote && (
+            <p className="muted small">
+              Locked on <strong>{nameOf(you.myVote)}</strong>
+              <button className="link" onClick={() => actions.clearVote()}>
+                retract
+              </button>
+            </p>
+          )}
+          <button
+            className={`ghost full ${selected === "nolynch" ? "selected" : ""}`}
+            onClick={() => setSelected(selected === "nolynch" ? null : "nolynch")}
+          >
+            No-lynch
+          </button>
+          {selected && selected !== you.myVote ? (
+            <button className="primary full" onClick={confirmVote}>
+              ✓ Confirm vote: {nameOf(selected)}
+            </button>
+          ) : (
+            !you.myVote && <p className="muted small">Tap a player, then confirm.</p>
+          )}
+        </div>
+      )}
+
+      {you?.alive && view.phase === "night" && you.nightActionId && (
+        <div className="rail-action">
+          <button className="primary full" disabled={!selected} onClick={confirmNight}>
+            {selected ? `✓ Confirm: ${verb} ${nameOf(selected)}` : `Pick a target to ${verb.toLowerCase()}`}
+          </button>
+          <p className="muted small">Tap a player above, then confirm.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LobbyControls({
+  view,
+  user,
+  actions,
+}: {
+  view: GameView;
+  user?: string;
+  actions: ReturnType<typeof useGame>["actions"];
+}) {
+  const seated = view.players.some((p) => p.isYou);
+  const canStart = view.players.length >= 5;
+  const needed = Math.max(1, 5 - view.players.length);
+  return (
+    <section className="lobby-controls">
+      <p className="muted">
+        {view.players.length} seated · needs 5 to start. Share this page's URL to invite players — or fill the
+        rest with bots.
+      </p>
+      <div className="row">
+        {seated ? (
+          <>
+            <button className="primary" disabled={!canStart} onClick={() => actions.start()}>
+              Start game
+            </button>
+            <button className="ghost" onClick={() => actions.leave()}>
+              Leave
+            </button>
+          </>
+        ) : (
+          <button className="primary" onClick={() => actions.join()}>
+            Join game
+          </button>
+        )}
+        <button className="ghost" onClick={() => actions.fillBots(needed)}>
+          Fill with bots
+        </button>
+      </div>
+      {!user && <p className="muted small">Log in to join.</p>}
+    </section>
+  );
+}
+
+function canPost(view: GameView): (channel: string) => boolean {
+  return (channel) => {
+    const you = view.you;
+    if (!you) return false;
+    if (channel === "day") return you.alive && view.phase === "day";
+    if (channel === "mafia") return you.alive && you.alignment === "mafia" && view.phase === "night";
+    if (channel === "dead") return !you.alive;
+    return false;
+  };
+}
