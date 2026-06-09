@@ -32,6 +32,46 @@ export interface PinnedItem {
 export interface CasebookData {
   notes: string;
   evidence: PinnedItem[];
+  /** Set on a casebook imported from a share — who originally shared it. */
+  author?: string;
+}
+
+/**
+ * Sharing a casebook = posting it as a chat message with a control-char prefix
+ * (so a player can't type it by accident). Recipients decode it and can drag it
+ * onto their own canvas.
+ */
+export const CASEBOOK_MSG_PREFIX = "\u00A7nlcb\u00A7";
+/** A message can carry several casebooks; `caption` holds a U+FFFC token for
+ *  each, in order, so the pills render where they were placed. */
+export function encodeCasebooks(caption: string, books: CasebookData[]): string {
+  return (
+    CASEBOOK_MSG_PREFIX +
+    JSON.stringify({
+      caption,
+      books: books.map((b) => ({ notes: b.notes, evidence: b.evidence, author: b.author })),
+    })
+  );
+}
+export function decodeCasebooks(body: string): { caption: string; books: CasebookData[] } | null {
+  if (!body.startsWith(CASEBOOK_MSG_PREFIX)) return null;
+  const norm = (b: Partial<CasebookData>): CasebookData => ({
+    notes: typeof b.notes === "string" ? b.notes : "",
+    evidence: Array.isArray(b.evidence) ? b.evidence : [],
+    author: typeof b.author === "string" ? b.author : undefined,
+  });
+  try {
+    const d = JSON.parse(body.slice(CASEBOOK_MSG_PREFIX.length));
+    const caption = typeof d?.caption === "string" ? d.caption : "";
+    if (Array.isArray(d?.books)) {
+      const books = d.books.filter((b: unknown) => b && Array.isArray((b as CasebookData).evidence)).map(norm);
+      if (books.length) return { caption, books };
+    }
+    if (Array.isArray(d?.evidence)) return { caption, books: [norm(d)] }; // legacy single
+  } catch {
+    /* ignore malformed payloads */
+  }
+  return null;
 }
 
 export const FIXED_WINDOWS = ["thread", "role", "players"] as const;
@@ -123,6 +163,21 @@ export function useWorkspace(gameId: string) {
     });
   }, []);
 
+  /** Spawn a casebook pre-filled from shared data (fresh ids, kept chronological). */
+  const addCasebookWith = useCallback((x: number, y: number, data: CasebookData) => {
+    setWs((s) => {
+      const id = uid("cb_");
+      const top = Math.max(0, ...Object.values(s.windows).map((w) => w.z));
+      const evidence = data.evidence
+        .map((pe) => ({ eid: uid("e_"), item: pe.item }))
+        .sort((a, b) => a.item.at - b.item.at);
+      return {
+        windows: { ...s.windows, [id]: { x, y, w: 340, h: 320, z: top + 1, collapsed: false } },
+        casebooks: { ...s.casebooks, [id]: { notes: data.notes ?? "", evidence, author: data.author } },
+      };
+    });
+  }, []);
+
   const removeCasebook = useCallback((id: string) => {
     setWs((s) => {
       const windows = { ...s.windows };
@@ -168,6 +223,7 @@ export function useWorkspace(gameId: string) {
     update,
     toggleCollapse,
     addCasebook,
+    addCasebookWith,
     removeCasebook,
     setNotes,
     addEvidence,

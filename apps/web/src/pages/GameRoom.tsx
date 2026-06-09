@@ -1,6 +1,8 @@
 import {
+  forwardRef,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -11,7 +13,15 @@ import { Link, useParams } from "react-router-dom";
 import { useGame } from "../useGame";
 import { useAuth } from "../auth";
 import { useCountdown, useRoles } from "../hooks";
-import { useWorkspace, WORLD_W, WORLD_H, type FeedItemData } from "../workspace";
+import {
+  useWorkspace,
+  WORLD_W,
+  WORLD_H,
+  encodeCasebooks,
+  decodeCasebooks,
+  type FeedItemData,
+  type CasebookData,
+} from "../workspace";
 import { FloatingWindow } from "../panels/FloatingWindow";
 import { Casebook } from "../panels/Casebook";
 import { FeedRow, renderableEvent } from "../panels/FeedRow";
@@ -27,6 +37,9 @@ interface View {
   tx: number;
   ty: number;
 }
+
+/** What a pointer-drag is carrying: a row to pin, or a casebook to drop. */
+type DragPayload = { kind: "pin"; item: FeedItemData } | { kind: "casebook"; data: CasebookData };
 const MAX_SCALE = 1.6;
 const minScale = (vpW: number, vpH: number) => Math.max(vpW / WORLD_W, vpH / WORLD_H, 0.15);
 const clampScale = (s: number, vpW: number, vpH: number) =>
@@ -66,6 +79,11 @@ export function GameRoom() {
 
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
+  // Casebooks dropped on the chat are added to the composer (which can hold
+  // several). While a casebook window hovers the chat it "becomes" a chip ghost.
+  const composerRef = useRef<ComposerHandle | null>(null);
+  const [shareGhost, setShareGhost] = useState<{ x: number; y: number; count: number } | null>(null);
+
   // Bounded pan/zoom of the world ("cam" to avoid clashing with the game view).
   const [cam, setCam] = useState<View>(() => centeredView(window.innerWidth, window.innerHeight));
   const [panning, setPanning] = useState(false);
@@ -75,6 +93,13 @@ export function GameRoom() {
     node.addEventListener(
       "wheel",
       (e: WheelEvent) => {
+        // If the cursor is over scrollable window content, let it scroll instead
+        // of zooming the whole canvas.
+        let el = e.target as HTMLElement | null;
+        while (el && el !== node) {
+          if (el.scrollHeight > el.clientHeight && /(auto|scroll)/.test(getComputedStyle(el).overflowY)) return;
+          el = el.parentElement;
+        }
         e.preventDefault();
         setCam((v) => zoomAt(v, e.clientX, e.clientY, e.deltaY, window.innerWidth, window.innerHeight));
       },
@@ -82,21 +107,48 @@ export function GameRoom() {
     );
   }, []);
 
-  // Pointer-driven drag of a feed row → casebook, with a visible floating ghost.
-  const [drag, setDrag] = useState<{ item: FeedItemData; x: number; y: number; overCb: string | null } | null>(null);
-  const startRowDrag = (item: FeedItemData, e: ReactPointerEvent) => {
+  // Pointer-driven drag with a visible floating ghost. A row pins into a
+  // casebook; a casebook can be shared into the chat, merged into another
+  // casebook, or dropped on the canvas to open a copy.
+  const [drag, setDrag] = useState<{
+    payload: DragPayload;
+    x: number;
+    y: number;
+    over: { cb: string | null; chat: boolean };
+  } | null>(null);
+  const startDrag = (payload: DragPayload, e: ReactPointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const cbAt = (cx: number, cy: number) =>
-      (document.elementFromPoint(cx, cy)?.closest("[data-cbid]") as HTMLElement | null)?.dataset.cbid ?? null;
-    setDrag({ item, x: e.clientX, y: e.clientY, overCb: cbAt(e.clientX, e.clientY) });
+    window.getSelection()?.removeAllRanges();
+    const cam0 = cam;
+    const dropAt = (cx: number, cy: number) => {
+      const el = document.elementFromPoint(cx, cy);
+      return {
+        cb: (el?.closest("[data-cbid]") as HTMLElement | null)?.dataset.cbid ?? null,
+        chat: !!el?.closest("[data-chatdrop]"),
+      };
+    };
+    setDrag({ payload, x: e.clientX, y: e.clientY, over: dropAt(e.clientX, e.clientY) });
     const move = (ev: PointerEvent) =>
-      setDrag({ item, x: ev.clientX, y: ev.clientY, overCb: cbAt(ev.clientX, ev.clientY) });
+      setDrag({ payload, x: ev.clientX, y: ev.clientY, over: dropAt(ev.clientX, ev.clientY) });
     const up = (ev: PointerEvent) => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
-      const target = cbAt(ev.clientX, ev.clientY);
-      if (target) ws.addEvidence(target, item);
+      const { cb, chat } = dropAt(ev.clientX, ev.clientY);
+      if (payload.kind === "pin") {
+        if (cb) ws.addEvidence(cb, payload.item);
+      } else if (cb) {
+        // Merge the casebook's evidence into the target casebook.
+        payload.data.evidence.forEach((pe) => ws.addEvidence(cb, pe.item));
+      } else if (chat) {
+        // Drop on the chat → add it to the composer (stays on your canvas).
+        composerRef.current?.addCasebook(payload.data);
+      } else {
+        // Drop on empty canvas → open a copy at world coords.
+        const wx = (ev.clientX - cam0.tx) / cam0.scale;
+        const wy = (ev.clientY - cam0.ty) / cam0.scale;
+        ws.addCasebookWith(Math.max(0, wx - 20), Math.max(0, wy - 10), payload.data);
+      }
       setDrag(null);
     };
     window.addEventListener("pointermove", move);
@@ -123,6 +175,9 @@ export function GameRoom() {
     setSelected((s) => (s === p.id ? null : p.id));
   }
 
+  // The channel a casebook share posts to (the first one the player may post in).
+  const postPred = canPost(view);
+
   const nodes: Record<string, ReactNode> = {
     thread: (
       <Thread
@@ -130,9 +185,15 @@ export function GameRoom() {
         chat={chat}
         events={events}
         nameOf={nameOf}
-        canPost={canPost(view)}
+        canPost={postPred}
         onSend={actions.sendChat}
-        onStartDrag={startRowDrag}
+        onStartDrag={startDrag}
+        dropActive={!!shareGhost || (!!drag && drag.payload.kind === "casebook" && drag.over.chat)}
+        composerRef={composerRef}
+        onSendCasebooks={(channel, caption, books) => {
+          const authored = books.map((b) => ({ ...b, author: b.author ?? user?.username }));
+          actions.sendChat(channel, encodeCasebooks(caption, authored));
+        }}
       />
     ),
     role: <RolePanel view={view} roleDescription={you?.roleId ? roles[you.roleId]?.description : undefined} />,
@@ -175,12 +236,19 @@ export function GameRoom() {
     // We preventDefault (to avoid text selection while panning), which also
     // suppresses the browser's normal click-to-deselect — so clear it ourselves.
     window.getSelection()?.removeAllRanges();
-    const sx = e.clientX;
-    const sy = e.clientY;
-    const start = cam;
+    // Track incremental deltas against the *current* camera, so zooming with the
+    // wheel mid-pan is preserved (the wheel updates cam; the next pan step adds
+    // to that instead of snapping back to a pan-start snapshot).
+    let lastX = e.clientX;
+    let lastY = e.clientY;
     setPanning(true);
-    const move = (ev: PointerEvent) =>
-      setCam(clampView({ ...start, tx: start.tx + ev.clientX - sx, ty: start.ty + ev.clientY - sy }, window.innerWidth, window.innerHeight));
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - lastX;
+      const dy = ev.clientY - lastY;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      setCam((v) => clampView({ ...v, tx: v.tx + dx, ty: v.ty + dy }, window.innerWidth, window.innerHeight));
+    };
     const up = () => {
       setPanning(false);
       window.removeEventListener("pointermove", move);
@@ -234,20 +302,32 @@ export function GameRoom() {
             <FloatingWindow
               key={wid}
               id={wid}
-              title={isCasebook ? "Casebook" : (PANEL_TITLES[wid] ?? wid)}
+              title={
+                isCasebook
+                  ? ws.casebooks[wid]!.author
+                    ? `${ws.casebooks[wid]!.author}'s casebook`
+                    : "Casebook"
+                  : (PANEL_TITLES[wid] ?? wid)
+              }
               win={ws.windows[wid]!}
               scale={cam.scale}
               onFocus={ws.focus}
               onChange={ws.update}
               onToggle={ws.toggleCollapse}
               onClose={isCasebook ? () => ws.removeCasebook(wid) : undefined}
+              onShareHover={
+                isCasebook
+                  ? (over, x, y) => setShareGhost(over ? { x, y, count: ws.casebooks[wid]!.evidence.length } : null)
+                  : undefined
+              }
+              onShareDrop={isCasebook ? () => composerRef.current?.addCasebook(ws.casebooks[wid]!) : undefined}
             >
               {isCasebook ? (
                 <Casebook
                   cbid={wid}
                   data={ws.casebooks[wid]!}
                   nameOf={nameOf}
-                  active={drag?.overCb === wid}
+                  active={drag?.over.cb === wid}
                   onSetNotes={(n) => ws.setNotes(wid, n)}
                   onRemoveEvidence={(eid) => ws.removeEvidence(wid, eid)}
                 />
@@ -273,7 +353,17 @@ export function GameRoom() {
 
       {drag && (
         <div className="drag-ghost" style={{ left: drag.x + 12, top: drag.y + 6 }}>
-          <FeedRow item={drag.item} nameOf={nameOf} />
+          {drag.payload.kind === "pin" ? (
+            <FeedRow item={drag.payload.item} nameOf={nameOf} />
+          ) : (
+            <div className="cb-ghost-chip">[casebook · {drag.payload.data.evidence.length}]</div>
+          )}
+        </div>
+      )}
+
+      {shareGhost && (
+        <div className="drag-ghost" style={{ left: shareGhost.x + 12, top: shareGhost.y + 6 }}>
+          <div className="cb-ghost-chip">[casebook · {shareGhost.count}]</div>
         </div>
       )}
     </div>
@@ -302,6 +392,9 @@ function Thread({
   canPost,
   onSend,
   onStartDrag,
+  dropActive,
+  composerRef,
+  onSendCasebooks,
 }: {
   channels: string[];
   chat: Record<string, ChatMessage[]>;
@@ -309,10 +402,12 @@ function Thread({
   nameOf: (id: string) => string;
   canPost: (channel: string) => boolean;
   onSend: (channel: string, body: string) => void;
-  onStartDrag: (item: FeedItemData, e: ReactPointerEvent) => void;
+  onStartDrag: (payload: DragPayload, e: ReactPointerEvent) => void;
+  dropActive: boolean;
+  composerRef: React.Ref<ComposerHandle>;
+  onSendCasebooks: (channel: string, caption: string, books: CasebookData[]) => void;
 }) {
   const [active, setActive] = useState(channels[0] ?? "day");
-  const [draft, setDraft] = useState("");
   const tab = channels.includes(active) ? active : (channels[0] ?? "day");
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -333,15 +428,9 @@ function Thread({
   }, [items.length]);
 
   const postable = canPost(tab);
-  function send() {
-    if (draft.trim()) {
-      onSend(tab, draft.trim());
-      setDraft("");
-    }
-  }
 
   return (
-    <div className="thread">
+    <div className={`thread ${dropActive ? "chat-drop" : ""}`} data-chatdrop="1">
       {channels.length > 1 && (
         <div className="thread-tabs">
           {channels.map((c) => (
@@ -357,47 +446,195 @@ function Thread({
           <p className="muted center-empty">The thread is quiet. Say something to get it going.</p>
         ) : (
           items.map((it) => {
+            // A chat message carrying a shared casebook renders as a draggable card.
+            if (it.data.kind === "chat") {
+              const shared = decodeCasebooks(it.data.body);
+              if (shared)
+                return (
+                  <CasebookMessage
+                    key={it.key}
+                    username={it.data.username}
+                    caption={shared.caption}
+                    books={shared.books}
+                    onStartBook={(book, e) => onStartDrag({ kind: "casebook", data: book }, e)}
+                  />
+                );
+            }
             const isDivider = it.data.kind === "event" && it.data.event.type === "PhaseChanged";
             return (
               <FeedRow
                 key={it.key}
                 item={it.data}
                 nameOf={nameOf}
-                trailing={isDivider ? undefined : <RowGrip item={it.data} onStartDrag={onStartDrag} />}
+                trailing={
+                  isDivider ? undefined : (
+                    <RowGrip onStart={(e) => onStartDrag({ kind: "pin", item: it.data }, e)} />
+                  )
+                }
               />
             );
           })
         )}
       </div>
 
-      <div className="composer">
-        <input
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && send()}
-          placeholder={postable ? `Message the ${tab === "day" ? "table" : tab}…` : "You can't post here right now"}
-          disabled={!postable}
-        />
-        <button className="primary" onClick={send} disabled={!postable}>
-          Send
-        </button>
-      </div>
+      <Composer
+        ref={composerRef}
+        postable={postable}
+        placeholder={postable ? `Message the ${tab === "day" ? "table" : tab}…` : "You can't post here right now"}
+        onSubmitText={(text) => onSend(tab, text)}
+        onSubmitCasebooks={(caption, books) => onSendCasebooks(tab, caption, books)}
+      />
     </div>
   );
 }
 
+/** Where each attached casebook sits inside a composed message (one per book). */
+const CHIP_TOKEN = "￼"; // U+FFFC OBJECT REPLACEMENT CHARACTER
+
+export interface ComposerHandle {
+  /** Append a `[casebook]` pill to the composer (multiple are allowed). */
+  addCasebook: (data: CasebookData) => void;
+}
+
+/**
+ * The chat composer is a contenteditable so attached casebooks live inside the
+ * text as atomic `[casebook]` pills: type around them, and Backspace beside one
+ * deletes that whole attachment. A message can carry several. On send, each
+ * pill's position is preserved.
+ */
+const Composer = forwardRef<ComposerHandle, {
+  postable: boolean;
+  placeholder: string;
+  onSubmitText: (text: string) => void;
+  onSubmitCasebooks: (caption: string, books: CasebookData[]) => void;
+}>(function Composer({ postable, placeholder, onSubmitText, onSubmitCasebooks }, ref) {
+  const edRef = useRef<HTMLDivElement>(null);
+  // Pill id -> its casebook data. Read back, in order, on send.
+  const books = useRef<Map<string, CasebookData>>(new Map());
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      addCasebook(data) {
+        const ed = edRef.current;
+        if (!ed) return;
+        const id = Math.random().toString(36).slice(2, 9);
+        books.current.set(id, data);
+        const chip = document.createElement("span");
+        chip.className = "cb-chip";
+        chip.contentEditable = "false";
+        chip.dataset.attachId = id;
+        chip.textContent = `[casebook · ${data.evidence.length}]`;
+        ed.appendChild(chip);
+        ed.focus();
+        const range = document.createRange();
+        range.selectNodeContents(ed);
+        range.collapse(false);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      },
+    }),
+    [],
+  );
+
+  function serialize(): { caption: string; out: CasebookData[] } {
+    const ed = edRef.current;
+    if (!ed) return { caption: "", out: [] };
+    let caption = "";
+    const out: CasebookData[] = [];
+    ed.childNodes.forEach((n) => {
+      if (n.nodeType === Node.TEXT_NODE) caption += n.textContent ?? "";
+      else if (n instanceof HTMLElement && n.classList.contains("cb-chip")) {
+        const data = books.current.get(n.dataset.attachId ?? "");
+        if (data) {
+          caption += CHIP_TOKEN;
+          out.push(data);
+        }
+      } else if (n instanceof HTMLElement) caption += n.textContent ?? "";
+    });
+    return { caption: caption.trim(), out };
+  }
+
+  function send() {
+    if (!postable) return;
+    const { caption, out } = serialize();
+    if (out.length) onSubmitCasebooks(caption, out);
+    else if (caption) onSubmitText(caption);
+    else return;
+    if (edRef.current) edRef.current.innerHTML = "";
+    books.current.clear();
+  }
+
+  return (
+    <div className="composer">
+      <div
+        ref={edRef}
+        className="composer-input"
+        contentEditable={postable}
+        suppressContentEditableWarning
+        data-placeholder={placeholder}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            send();
+          }
+        }}
+      />
+      <button className="primary" onClick={send} disabled={!postable}>
+        Send
+      </button>
+    </div>
+  );
+});
+
 /** The only draggable bit of a row — keeps row text selectable. Pointer-driven
  *  so the drag is visibly previewed by the room's floating ghost. */
-function RowGrip({ item, onStartDrag }: { item: FeedItemData; onStartDrag: (item: FeedItemData, e: ReactPointerEvent) => void }) {
+function RowGrip({ onStart }: { onStart: (e: ReactPointerEvent) => void }) {
   return (
-    <span
-      className="row-grip"
-      onPointerDown={(e) => onStartDrag(item, e)}
-      title="drag to a casebook to pin"
-      aria-hidden
-    >
+    <span className="row-grip" onPointerDown={onStart} title="drag to a casebook to pin" aria-hidden>
       ⠿
     </span>
+  );
+}
+
+/** A chat message carrying one or more casebooks: text interleaved with inline
+ *  [casebook] chips, each draggable onto your canvas to open a copy. */
+function CasebookMessage({
+  username,
+  caption,
+  books,
+  onStartBook,
+}: {
+  username: string;
+  caption: string;
+  books: CasebookData[];
+  onStartBook: (book: CasebookData, e: ReactPointerEvent) => void;
+}) {
+  // Each U+FFFC token marks where the i-th book's chip goes.
+  const parts = (caption || "").split(CHIP_TOKEN);
+  const nodes: ReactNode[] = [];
+  const len = Math.max(parts.length, books.length + 1);
+  for (let i = 0; i < len; i++) {
+    if (parts[i]) nodes.push(<span key={`t${i}`}>{parts[i]}</span>);
+    const book = books[i];
+    if (book)
+      nodes.push(
+        <span
+          key={`c${i}`}
+          className="cb-chip"
+          onPointerDown={(e) => onStartBook(book, e)}
+          title="drag onto your canvas to open this casebook"
+        >
+          [casebook · {book.evidence.length}]
+        </span>,
+      );
+  }
+  return (
+    <div className="feed-msg">
+      <span className="who">{username}</span>
+      <span className="body">{nodes}</span>
+    </div>
   );
 }
 

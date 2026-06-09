@@ -22,6 +22,17 @@
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
+
+/* Custom scrollbars in the faded-brown theme */
+* { scrollbar-width: thin; scrollbar-color: rgba(120, 90, 40, 0.55) transparent; }
+*::-webkit-scrollbar { width: 11px; height: 11px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: rgba(120, 90, 40, 0.5); border-radius: 7px;
+  border: 3px solid transparent; background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: rgba(120, 90, 40, 0.78); background-clip: padding-box; }
+*::-webkit-scrollbar-corner { background: transparent; }
 body {
   background:
     radial-gradient(120% 80% at 50% -10%, #f5edda 0%, var(--paper) 55%, var(--paper-2) 100%) fixed;
@@ -133,8 +144,11 @@ label input { margin-top: 5px; }
   border: 1px solid var(--rule); border-radius: 3px;
   box-shadow: 0 5px 16px rgba(48, 36, 14, 0.18);
   transition: box-shadow 0.12s ease, transform 0.06s ease;
+  cursor: default; /* don't inherit the desk's grab cursor inside windows */
 }
-.win.dragging { box-shadow: 0 18px 42px rgba(40, 30, 10, 0.34); transform: rotate(-0.5deg) scale(1.006); }
+/* While dragging, the window ignores hit-testing so the cursor can detect a
+   drop target (e.g. the chat) beneath it. */
+.win.dragging { box-shadow: 0 18px 42px rgba(40, 30, 10, 0.34); transform: rotate(-0.5deg) scale(1.006); pointer-events: none; }
 .win.resizing { box-shadow: 0 12px 30px rgba(40, 30, 10, 0.28); }
 
 .win-head {
@@ -287,12 +301,45 @@ label input { margin-top: 5px; }
 /* Casebook — notes + a chronological list of pinned feed rows */
 .casebook { display: flex; flex-direction: column; gap: 12px; border-radius: 4px; transition: outline 0.1s; }
 .casebook.drop-over { outline: 2px dashed var(--accent); outline-offset: 6px; }
+/* Notes read as handwriting on the casebook page: no box, auto-grows. */
 .pad-notes {
-  width: 100%; min-height: 70px; resize: vertical; line-height: 1.5;
+  width: 100%; min-height: 1.5em; resize: none; overflow: hidden; line-height: 1.5; cursor: text;
   font: 14px var(--serif); color: var(--ink);
-  background: rgba(255, 252, 244, 0.5); border: 1px solid var(--rule); border-radius: var(--radius); padding: 10px;
+  background: none; border: none; border-radius: 0; padding: 0; margin-bottom: 4px;
+  display: block;
 }
-.evidence-head { font: 11px var(--mono); text-transform: uppercase; letter-spacing: 1.5px; color: var(--ink-soft); border-bottom: 1px solid var(--rule); padding-bottom: 4px; margin-bottom: 8px; }
+.pad-notes:focus { outline: none; }
+.pad-notes::placeholder { color: var(--ink-soft); font-style: italic; }
+.pad-notes[readonly] { cursor: default; }
+/* Editable notes get a slightly darker field so it's obvious you can type;
+   locked (imported) notes stay as plain writing on the page. */
+.pad-notes:not([readonly]) { background: rgba(80, 58, 25, 0.06); border-radius: var(--radius); padding: 7px 9px; }
+.pad-notes:not([readonly]):focus { background: rgba(80, 58, 25, 0.09); }
+.evidence-head { display: flex; justify-content: space-between; align-items: baseline; font: 11px var(--mono); text-transform: uppercase; letter-spacing: 1.5px; color: var(--ink-soft); border-bottom: 1px solid var(--rule); padding-bottom: 4px; margin-bottom: 8px; }
+/* Contenteditable composer — holds text plus an inline [casebook] pill */
+.composer-input {
+  flex: 1; min-height: 1.5em; max-height: 120px; overflow-y: auto; outline: none; cursor: text;
+  font: 15px var(--serif); color: var(--ink); line-height: 1.5;
+  border: 1px solid var(--rule); border-radius: var(--radius); padding: 7px 10px;
+  background: rgba(80, 58, 25, 0.06); /* slightly darker than the page so it reads as a field */
+  white-space: pre-wrap; word-break: break-word;
+}
+.composer-input:focus { border-color: var(--ink-soft); background: rgba(80, 58, 25, 0.09); }
+.composer-input:empty::before { content: attr(data-placeholder); color: var(--ink-soft); }
+.composer-input[contenteditable="false"] { opacity: 0.55; }
+.composer-input .cb-chip { margin: 0 3px; cursor: default; }
+
+/* Inline [casebook] chip — flows within the message body text */
+.cb-chip { display: inline-block; vertical-align: baseline; cursor: grab; user-select: none; touch-action: none; color: var(--town); font: 12px var(--mono); padding: 0 5px; border-radius: 3px; border: 1px solid rgba(58, 93, 108, 0.4); background: rgba(58, 93, 108, 0.10); }
+.cb-chip:hover { background: rgba(58, 93, 108, 0.2); }
+.cb-chip:active { cursor: grabbing; }
+.feed-msg .cb-chip { margin: 0 2px; }
+
+/* The thread highlights as a drop target while sharing a casebook into it */
+.thread.chat-drop { outline: 2px dashed var(--accent); outline-offset: -4px; border-radius: 4px; }
+
+/* Casebook drag ghost chip */
+.cb-ghost-chip { font: 13px var(--mono); color: var(--town); padding: 6px 10px; white-space: nowrap; }
 .evidence { display: flex; flex-direction: column; gap: 6px; }
 /* Remove button reuses the trailing slot, like the thread's grip. */
 .row-x { margin-left: auto; align-self: center; flex-shrink: 0; border: none; background: none; color: var(--ink-soft); padding: 0 4px; font-size: 12px; opacity: 0; transition: opacity 0.1s; }

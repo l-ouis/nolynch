@@ -24,7 +24,8 @@ export async function chatRoutes(app: FastifyInstance) {
     },
   );
 
-  const postSchema = z.object({ channel: z.string(), body: z.string().min(1).max(4000) });
+  // Generous max so shared casebooks (encoded notes + evidence) fit.
+  const postSchema = z.object({ channel: z.string(), body: z.string().min(1).max(40000) });
   app.post<{ Params: { id: string } }>("/games/:id/chat", async (req, reply) => {
     const user = requireUser(req, reply);
     if (!user) return;

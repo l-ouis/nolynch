@@ -15,6 +15,8 @@ export function FloatingWindow({
   onChange,
   onToggle,
   onClose,
+  onShareHover,
+  onShareDrop,
   children,
 }: {
   id: string;
@@ -26,6 +28,11 @@ export function FloatingWindow({
   onChange: (id: string, patch: Partial<WinState>) => void;
   onToggle: (id: string) => void;
   onClose?: () => void;
+  /** When set (casebooks), dragging the title bar over the chat shares it:
+   *  `onShareHover(over, x, y)` fires while dragging (with the cursor position so
+   *  the room can show a chip ghost), `onShareDrop` on release over the chat. */
+  onShareHover?: (over: boolean, x: number, y: number) => void;
+  onShareDrop?: () => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLElement>(null);
@@ -40,16 +47,35 @@ export function FloatingWindow({
     const ox = win.x;
     const oy = win.y;
     const parentW = ref.current?.parentElement?.clientWidth ?? 9999;
-    setDragging(true);
+    setDragging(true); // `.win.dragging` is pointer-events:none, so the cursor
+    // sees the chat beneath the window while it's being dragged.
+    const shareable = !!onShareDrop;
+    const overChatAt = (cx: number, cy: number) =>
+      !!document.elementFromPoint(cx, cy)?.closest("[data-chatdrop]");
     const move = (ev: PointerEvent) => {
-      const x = Math.min(Math.max(0, ox + (ev.clientX - sx) / scale), parentW - 48);
-      const y = Math.max(0, oy + (ev.clientY - sy) / scale);
-      onChange(id, { x, y });
+      if (shareable && overChatAt(ev.clientX, ev.clientY)) {
+        // Over the chat: the window "becomes" a [casebook] chip — it reappears at
+        // home while a chip ghost follows the cursor (rendered by the room).
+        onChange(id, { x: ox, y: oy });
+        onShareHover?.(true, ev.clientX, ev.clientY);
+      } else {
+        const x = Math.min(Math.max(0, ox + (ev.clientX - sx) / scale), parentW - 48);
+        const y = Math.max(0, oy + (ev.clientY - sy) / scale);
+        onChange(id, { x, y });
+        if (shareable) onShareHover?.(false, ev.clientX, ev.clientY);
+      }
     };
-    const up = () => {
+    const up = (ev: PointerEvent) => {
       setDragging(false);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      if (shareable) {
+        onShareHover?.(false, ev.clientX, ev.clientY);
+        if (overChatAt(ev.clientX, ev.clientY)) {
+          onShareDrop?.();
+          onChange(id, { x: ox, y: oy }); // already home; sharing is a copy
+        }
+      }
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
